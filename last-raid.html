@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Last Raid</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #050817; color: #fff; font-family: system-ui, sans-serif; }
+    .game { width: min(94vw, 820px); }
+    header { display: flex; justify-content: space-between; align-items: center; margin: 12px 4px; font-weight: 800; letter-spacing: .08em; }
+    h1 { margin: 0; color: #61e7ff; font-size: clamp(24px, 5vw, 40px); text-shadow: 0 0 18px #1689ff; }
+    #score { color: #ffe86c; }
+    #lives { color: #ff5577; font-size: 1.35em; letter-spacing: .12em; text-shadow: 0 0 12px #ff174dcc; }
+    #mute { border: 0; border-radius: 6px; background: #26345f; color: white; cursor: pointer; padding: 4px 7px; }
+    canvas { width: 100%; aspect-ratio: 16 / 9; display: block; background: radial-gradient(circle at 50% 0%, #17265a, #070b1e 62%); border: 3px solid #3288ff; border-radius: 16px; box-shadow: 0 0 35px #1759b855; }
+    p { text-align: center; line-height: 1.5; margin: 12px 8px 0; color: #c9d7ff; }
+    kbd { padding: 2px 7px; background: #26345f; border-radius: 5px; color: white; }
+  </style>
+</head>
+<body>
+  <main class="game">
+    <header><h1>LAST RAID</h1><div id="score">Счёт: 0 · <span id="lives">♥ ♥ ♥ ♥</span> <button id="mute" aria-label="Звук">🔊</button></div></header>
+    <canvas id="space" width="960" height="540" aria-label="Игра Last Raid"></canvas>
+    <p>Летай: <kbd>← ↑ ↓ →</kbd> · Стреляй: <kbd>Пробел</kbd> · Меняй оружие: <kbd>Command</kbd><br>Сбил врага — +10. Врезался в астероид — минус жизнь.</p>
+  </main>
+  <script>
+    const c = document.querySelector('#space'), x = c.getContext('2d'), hud = document.querySelector('#score');
+    const keys = {}; let score = 0, lives = 4, over = false, time = 0, weapon = 0;
+    let audio = null, musicTimer = null, bossBullets = [], muted = false, invulnerable = 0, warning = 0;
+    let highScore = Number(localStorage.getItem('lastRaidHighScore') || 0);
+    const weapons = [
+      { name: '1. Обычный выстрел', cool: 13, speed: 11, size: 5, color: '#ffe85a' },
+      { name: '2. Пулемёт', cool: 4, speed: 12, size: 3, color: '#ff9e45' },
+      { name: '3. Лазер', cool: 18, speed: 18, size: 7, color: '#61e7ff' },
+      { name: '4. Бомба', cool: 38, speed: 6, size: 15, color: '#ff5577' }
+    ];
+    const shipSprite = new Image();
+    let shipArt = null;
+    shipSprite.onload = () => { shipArt = shipSprite; };
+    shipSprite.src = 'last-raid-starfighter.png';
+    const ship = { x: 150, y: 270, r: 21, cool: 0 };
+    let bullets = [], rocks = [], enemies = [], cat = { x: 900, y: 125, r: 25, v: 1.45 }, catCaught = false, bossInFight = false, bossStage = 0;
+    function sound(freq, duration=.09, type='square', volume=.04) { if (!audio || muted) return; const o=audio.createOscillator(), g=audio.createGain(); o.type=type;o.frequency.value=freq;g.gain.setValueAtTime(volume,audio.currentTime);g.gain.exponentialRampToValueAtTime(.001,audio.currentTime+duration);o.connect(g);g.connect(audio.destination);o.start();o.stop(audio.currentTime+duration); }
+    function startAudio() { if (audio) { audio.resume(); return; } audio=new (window.AudioContext||window.webkitAudioContext)(); const notes=[220,294,370,440,370,494,440,370,294,330,392,494];let n=0;musicTimer=setInterval(()=>{sound(notes[n%notes.length],.13,'triangle',.026);if(n%4===0)sound(notes[n%notes.length]/2,.22,'sine',.03);if(n%4===2)sound(95,.06,'square',.018);n++;},180); }
+    document.querySelector('#mute').onclick=()=>{muted=!muted;document.querySelector('#mute').textContent=muted?'🔇':'🔊';startAudio()};
+    addEventListener('pointerdown', startAudio, {once:true});
+    addEventListener('keydown', e => { startAudio(); const k=e.key.toLowerCase(); keys[k] = true; if(['arrowup','arrowdown','arrowleft','arrowright',' '].includes(k))e.preventDefault(); if (e.key === 'Meta' && !e.repeat) { weapon = (weapon + 1) % weapons.length; sound(520,.08,'triangle'); } if ('1234'.includes(e.key)) { weapon=Number(e.key)-1; sound(520,.08,'triangle'); } if (over && e.key === 'Enter') reset(); });
+    addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
+    function reset() { score = 0; lives = 4; over = false; weapon=0; invulnerable=0; ship.x = 150; ship.y = 270; bullets = []; bossBullets=[]; rocks = []; enemies = []; cat = { x: 900, y: 125, r: 25, v: 1.45 }; catCaught = false; bossInFight = false; bossStage = 0; }
+    c.addEventListener('click', e => { if (over) reset(); });
+    const hit = (a,b) => Math.hypot(a.x-b.x,a.y-b.y) < a.r+b.r;
+    function takeHit() { if(invulnerable) return; lives--; invulnerable=60; sound(90,.22,'sawtooth',.08); if(!lives){over=true;sound(65,.55,'sawtooth',.1)} }
+    function spawn() {
+      if (Math.random() < .013) rocks.push({x:990,y:35+Math.random()*470,r:16+Math.random()*20,v:1.05+Math.random()*1.25+bossStage*.42,rot:Math.random()*6});
+      if (Math.random() < .007) { const choices=bossStage ? [3,5,6,7,8,9,10,10] : [1,3,4,5,6,7,8,9,10]; const hp=choices[Math.floor(Math.random()*choices.length)]; enemies.push({x:990,y:45+Math.random()*450,r:16+hp*1.3,v:.9+Math.random()*.7+bossStage*.32,phase:Math.random()*6,hp,maxHp:hp,boss:false}); }
+    }
+    function update() {
+      if (over) return;
+      time++; if(invulnerable)invulnerable--;if(warning)warning--; if (!bossInFight) spawn(); let dx = (keys.d||keys.arrowright?1:0)-(keys.a||keys.arrowleft?1:0), dy = (keys.s||keys.arrowdown?1:0)-(keys.w||keys.arrowup?1:0);
+      ship.x = Math.max(30,Math.min(700,ship.x+dx*5)); ship.y = Math.max(30,Math.min(510,ship.y+dy*5));
+      if (ship.cool) ship.cool--; if ((keys[' '] || keys.space) && !ship.cool) { const w=weapons[weapon]; bullets.push({x:ship.x+27,y:ship.y,r:w.size,v:w.speed,type:weapon,color:w.color}); ship.cool=w.cool; sound(weapon===2?700:420,.045,weapon===2?'sine':'square',.025); }
+      bullets.forEach(b=>b.x+=b.v); bullets=bullets.filter(b=>b.x<990);
+      rocks.forEach(a=>{a.x-=a.v;a.rot+=.04}); enemies.forEach(e=>{e.x-=e.v;e.y+=Math.sin(time/22+e.phase)*1.5});
+      if (!catCaught) { cat.x -= cat.v; cat.y += Math.sin(time/20)*1.15; if (hit(ship,cat)) { catCaught=true; score+=50; } }
+      if (score >= 400 && bossStage===0) { rocks=[]; enemies=[]; bullets=[]; catCaught=true; enemies.push({x:1020,y:270,r:58,v:.55,phase:0,hp:30,maxHp:30,boss:true,cool:90}); bossStage=1;bossInFight=true;warning=120; sound(110,.7,'sawtooth',.08); }
+      if (score >= 1000 && bossStage===1) { rocks=[]; enemies=[]; bullets=[]; catCaught=true; enemies.push({x:1020,y:270,r:78,v:.7,phase:0,hp:65,maxHp:65,boss:true,cool:55}); bossStage=2;bossInFight=true;warning=120; sound(80,.9,'sawtooth',.1); }
+      const boss=enemies.find(e=>e.boss); if (boss) { if(--boss.cool<=0){ const fan=bossStage===2?[-1,0,1]:[0];fan.forEach(d=>bossBullets.push({x:boss.x-boss.r,y:boss.y+d*28,r:8,v:-4}));boss.cool=bossStage===2?38:55; sound(160,.12,'sawtooth',.035);} }
+      bossBullets.forEach(b=>b.x+=b.v);bossBullets=bossBullets.filter(b=>b.x>-30); for(const b of bossBullets)if(hit(ship,b)){b.x=-100;takeHit();}
+      for (const a of [...rocks,...enemies]) if (hit(ship,a)) { a.x=-100; takeHit(); }
+      rocks = rocks.filter(a => { const laser = bullets.find(b => b.type === 2 && hit(a,b)); if (laser) { laser.x=1000; score+=5; return false; } return true; });
+      enemies = enemies.filter(e=> { const b=bullets.find(b=>hit(e,b)); if(b){ b.x=1000; e.hp -= b.type===3 ? 3 : 1; if(e.hp<=0){ score += e.boss ? (bossStage===1?250:400) : e.maxHp*10; if(e.boss){bossInFight=false;sound(740,.5,'sine',.08);} if(b.type===3) enemies.forEach(other=>{if(Math.hypot(other.x-e.x,other.y-e.y)<75)other.x=-100}); return false; }} return e.x>-80 });
+      rocks=rocks.filter(a=>a.x>-50); if(score>highScore){highScore=score;localStorage.setItem('lastRaidHighScore',highScore)} hud.innerHTML=`Счёт: ${score} · Рекорд: ${highScore} · <span id="lives">${'♥ '.repeat(lives)}${'♡ '.repeat(4-lives)}</span> <button id="mute" aria-label="Звук">${muted?'🔇':'🔊'}</button><br><small>${weapons[weapon].name} · клавиши 1–4</small>`; document.querySelector('#mute').onclick=()=>{muted=!muted;startAudio()};
+    }
+    function drawShip() { if (shipArt) x.drawImage(shipArt, ship.x-56, ship.y-37, 112, 74); }
+    function drawCat() { if(catCaught) return; x.save();x.translate(cat.x,cat.y);x.scale(-1,1); x.fillStyle='#ff62ad';x.fillRect(-18,-14,34,28);x.fillStyle='#d7c5b8';x.fillRect(15,-12,21,24);x.fillStyle='#634b43';x.beginPath();x.moveTo(16,-12);x.lineTo(20,-26);x.lineTo(25,-12);x.lineTo(29,-26);x.lineTo(36,-12);x.fill();x.fillStyle='#fff';x.fillRect(21,-5,4,4);x.fillRect(30,-5,4,4);x.fillStyle='#ff3a62';x.fillRect(27,4,5,3);x.restore();
+      ['#ff4060','#ffbd3b','#7fe06c','#43b9ff','#aa6cff'].forEach((color,i)=>{x.strokeStyle=color;x.lineWidth=5;x.beginPath();x.moveTo(cat.x+20,cat.y-10+i*5);x.lineTo(cat.x+110,cat.y-10+i*5);x.stroke()}); }
+    function draw() { x.clearRect(0,0,960,540); x.fillStyle='#fff'; for(let i=0;i<75;i++){const sx=(i*137)%960,sy=(i*79)%540;x.globalAlpha=.25+(i%3)*.2;x.fillRect((sx-time*.3)%960,sy,2,2)} x.globalAlpha=1;
+      bullets.forEach(b=>{x.fillStyle=b.color;x.shadowColor=b.color;x.shadowBlur=b.type===2?18:8;if(b.type===2){x.fillRect(b.x-24,b.y-3,48,6)}else{x.beginPath();x.arc(b.x,b.y,b.r,0,7);x.fill()}x.shadowBlur=0});
+      bossBullets.forEach(b=>{x.fillStyle='#db62ff';x.shadowColor='#db62ff';x.shadowBlur=15;x.beginPath();x.arc(b.x,b.y,b.r,0,7);x.fill();x.shadowBlur=0});
+      rocks.forEach(a=>{x.save();x.translate(a.x,a.y);x.rotate(a.rot);x.fillStyle='#727789';x.beginPath();for(let i=0;i<9;i++){let r=a.r*(.78+(i%2)*.2),q=i*7/9;x.lineTo(Math.cos(q)*r,Math.sin(q)*r)}x.fill();x.fillStyle='#464b5b';x.beginPath();x.arc(-a.r*.25,-a.r*.2,a.r*.24,0,7);x.arc(a.r*.3,a.r*.25,a.r*.15,0,7);x.fill();x.restore()});
+      enemies.forEach(e=>{x.save();x.translate(e.x,e.y);x.scale(e.r/18,e.r/18);x.fillStyle=e.boss?'#642177':'#a8284b';x.beginPath();x.moveTo(-22,0);x.lineTo(14,-17);x.lineTo(27,0);x.lineTo(14,17);x.closePath();x.fill();x.fillStyle=e.boss?'#dc62ff':'#ff7891';x.fillRect(-8,-6,23,12);x.fillStyle='#46213b';x.fillRect(5,-18,9,36);x.restore();if(!e.boss){x.fillStyle='#250018';x.fillRect(e.x-e.r,e.y-e.r-12,e.r*2,6);x.fillStyle='#61e7ff';x.fillRect(e.x-e.r,e.y-e.r-12,e.r*2*(e.hp/e.maxHp),6);}}); drawCat(); if(!invulnerable||Math.floor(time/4)%2)drawShip();
+      const activeBoss=enemies.find(e=>e.boss);if(activeBoss){x.fillStyle='#26002f';x.fillRect(300,16,360,18);x.fillStyle='#dc62ff';x.fillRect(300,16,360*(activeBoss.hp/activeBoss.maxHp),18);x.fillStyle='#fff';x.font='bold 13px system-ui';x.textAlign='center';x.fillText(`БОСС ${bossStage}: ${activeBoss.hp}/${activeBoss.maxHp}`,480,30)}if(warning){x.fillStyle='#ffdbff';x.font='bold 30px system-ui';x.textAlign='center';x.fillText('ВНИМАНИЕ: БОСС ПРИБЛИЖАЕТСЯ!',480,110)}
+      x.fillStyle='#07132bd9';x.fillRect(16,16,285,72);x.strokeStyle='#61e7ff';x.strokeRect(16,16,285,72);x.fillStyle='#61e7ff';x.font='bold 15px system-ui';x.textAlign='left';x.fillText('КВЕСТ 1: РАДУЖНЫЙ КОСМОКОТ',28,41);x.fillStyle='#fff';x.font='14px system-ui';x.fillText(catCaught ? 'Выполнено! +50 очков' : 'Догони его до того, как он улетит!',28,66);
+      if(over){x.fillStyle='#000a';x.fillRect(0,0,960,540);x.fillStyle='#fff';x.font='bold 44px system-ui';x.textAlign='center';x.fillText('МИССИЯ ОКОНЧЕНА',480,225);x.fillStyle='#61e7ff';x.fillRect(350,255,260,62);x.fillStyle='#07132b';x.font='bold 24px system-ui';x.fillText('НАЧАТЬ ЗАНОВО',480,295);x.fillStyle='#fff';x.font='18px system-ui';x.fillText(`Счёт: ${score} · нажми кнопку или Enter`,480,350)}
+    }
+    function loop(){update();draw();requestAnimationFrame(loop)} loop();
+  </script>
+</body>
+</html>
